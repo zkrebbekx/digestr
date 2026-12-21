@@ -1,8 +1,9 @@
 package digestr
 
 import (
+	"cmp"
 	"fmt"
-	"sort"
+	"slices"
 	"time"
 )
 
@@ -63,7 +64,7 @@ func (d *Digester[E]) Snapshot() Snapshot[E] {
 			})
 		}
 		// One window per key, so sorting by key alone is deterministic.
-		sort.Slice(s.Windows, func(i, j int) bool { return s.Windows[i].Key < s.Windows[j].Key })
+		slices.SortFunc(s.Windows, func(a, b WindowState[E]) int { return cmp.Compare(a.Key, b.Key) })
 	}
 
 	if len(d.last) > 0 {
@@ -71,9 +72,7 @@ func (d *Digester[E]) Snapshot() Snapshot[E] {
 		for k, t := range d.last {
 			s.LastSend = append(s.LastSend, KeyTime{Key: k, Time: t})
 		}
-		sort.Slice(s.LastSend, func(i, j int) bool {
-			return s.LastSend[i].Key < s.LastSend[j].Key
-		})
+		slices.SortFunc(s.LastSend, func(a, b KeyTime) int { return cmp.Compare(a.Key, b.Key) })
 	}
 	return s
 }
@@ -101,24 +100,7 @@ func Restore[E any](cfg Config[E], s Snapshot[E]) (*Digester[E], error) {
 		if _, dup := d.open[ws.Key]; dup {
 			return nil, fmt.Errorf("%w: snapshot has two windows for key %q", ErrBadSnapshot, ws.Key)
 		}
-		w := &openWindow[E]{
-			key:      ws.Key,
-			openedAt: ws.OpenedAt,
-			dueAt:    ws.DueAt,
-		}
-		w.events = make([]E, len(ws.Events))
-		copy(w.events, ws.Events)
-		if cfg.Dedup != nil {
-			for _, e := range w.events {
-				if id := cfg.Dedup(e); id != "" {
-					if w.seen == nil {
-						w.seen = make(map[string]struct{})
-					}
-					w.seen[id] = struct{}{}
-				}
-			}
-		}
-		d.open[ws.Key] = w
+		d.open[ws.Key] = restoreWindow(cfg.Dedup, ws)
 	}
 
 	if cfg.Strategy == Backoff {
@@ -127,4 +109,28 @@ func Restore[E any](cfg Config[E], s Snapshot[E]) (*Digester[E], error) {
 		}
 	}
 	return d, nil
+}
+
+// restoreWindow rebuilds one open window from its snapshot. The dedup set is
+// rebuilt from the events with dedup, the fresh Config's Dedup.
+func restoreWindow[E any](dedup func(E) string, ws WindowState[E]) *openWindow[E] {
+	w := &openWindow[E]{
+		key:      ws.Key,
+		openedAt: ws.OpenedAt,
+		dueAt:    ws.DueAt,
+		// Never nil, as the window a live Add opens.
+		events: append(make([]E, 0, len(ws.Events)), ws.Events...),
+	}
+	if dedup == nil {
+		return w
+	}
+	for _, e := range w.events {
+		if id := dedup(e); id != "" {
+			if w.seen == nil {
+				w.seen = make(map[string]struct{})
+			}
+			w.seen[id] = struct{}{}
+		}
+	}
+	return w
 }
