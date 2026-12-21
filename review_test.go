@@ -48,7 +48,7 @@ func TestAddPanicLeavesStateUntouched(t *testing.T) {
 			},
 			Window: 60 * time.Second,
 		})
-		d.Add(at(0), note{To: "r1"}) // advance the observed clock to t0
+		d.Add(at(0), note{To: "r1"}) // advance the observed clock to t0()
 		boom = true
 
 		t.Run("Then Add propagates the panic and the clock is not advanced", func(t *testing.T) {
@@ -60,7 +60,7 @@ func TestAddPanicLeavesStateUntouched(t *testing.T) {
 				}()
 				d.Add(at(1000*time.Second), note{To: "r1"})
 			}()
-			// The pre-panic window is still due at t0+60s; a far-future Add
+			// The pre-panic window is still due at t0()+60s; a far-future Add
 			// having advanced the clock to 1000s would have changed nothing
 			// observable, but we assert the surviving window is intact.
 			if len(d.Pending()) != 1 {

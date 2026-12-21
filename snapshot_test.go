@@ -22,7 +22,7 @@ func restoreVia(t *testing.T, cfg Config[note], snap Snapshot[note]) *Digester[n
 		t.Fatalf("marshal snapshot: %v", err)
 	}
 	var s Snapshot[note]
-	if err := json.Unmarshal(raw, &s); err != nil {
+	if err = json.Unmarshal(raw, &s); err != nil {
 		t.Fatalf("unmarshal snapshot: %v", err)
 	}
 	rest, err := Restore(cfg, s)
@@ -99,7 +99,7 @@ func TestSnapshotEmpty(t *testing.T) {
 					t.Fatalf("Pending = %v, want empty", p)
 				}
 				if _, fl := rest.Add(at(0), note{To: "r1", Text: "a"}); fl != nil {
-					t.Fatalf("Add flushed unexpectedly")
+					t.Fatal("Add flushed unexpectedly")
 				}
 				if got := rest.Due(at(time.Minute)); len(got) != 1 {
 					t.Fatalf("restored digester did not resume: %v", got)

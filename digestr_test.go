@@ -1,6 +1,7 @@
 package digestr
 
 import (
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -10,18 +11,19 @@ import (
 // note is the event payload used throughout the tests. Its fields are exported
 // so a Snapshot of []note survives an encoding/json round-trip.
 type note struct {
-	To   string
-	ID   string
-	Tag  int
-	Text string
+	To   string `json:"to"`
+	ID   string `json:"id"`
+	Tag  int    `json:"tag"`
+	Text string `json:"text"`
 }
 
 func key(n note) string  { return n.To }
 func idOf(n note) string { return n.ID }
 
-var t0 = time.Date(2026, time.January, 1, 12, 0, 0, 0, time.UTC)
+// t0() is the reference instant the tests measure from.
+func t0() time.Time { return time.Date(2026, time.January, 1, 12, 0, 0, 0, time.UTC) }
 
-func at(d time.Duration) time.Time { return t0.Add(d) }
+func at(d time.Duration) time.Time { return t0().Add(d) }
 
 func mustNew(t *testing.T, cfg Config[note]) *Digester[note] {
 	t.Helper()
@@ -40,17 +42,7 @@ func texts(b Batch[note]) []string {
 	return out
 }
 
-func eq(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
-}
+func eq(a, b []string) bool { return slices.Equal(a, b) }
 
 // --- Golden vector 1: Fixed, time flush -----------------------------------
 
@@ -118,7 +110,7 @@ func TestGoldenSizeTrigger(t *testing.T) {
 	t.Run("Given a Fixed digester, 1h window, MaxSize 5", func(t *testing.T) {
 		d := mustNew(t, Config[note]{Key: key, Window: time.Hour, MaxSize: 5})
 		t.Run("When five events for r1 arrive within the hour", func(t *testing.T) {
-			for i := 0; i < 4; i++ {
+			for i := range 4 {
 				imm, fl := d.Add(at(time.Duration(i)*time.Second), note{To: "r1", Text: string(rune('a' + i))})
 				if imm != nil || fl != nil {
 					t.Fatalf("Add #%d returned (%v,%v), want (nil,nil)", i, imm, fl)
@@ -131,7 +123,7 @@ func TestGoldenSizeTrigger(t *testing.T) {
 					t.Fatalf("immediate = %v, want nil", imm)
 				}
 				if fl == nil {
-					t.Fatalf("flushed = nil, want a batch")
+					t.Fatal("flushed = nil, want a batch")
 				}
 				if fl.Reason != SizeReached {
 					t.Fatalf("reason = %v, want SizeReached", fl.Reason)
@@ -285,7 +277,7 @@ func TestGoldenDeterminism(t *testing.T) {
 		t.Run("When Due runs repeatedly over fresh digesters", func(t *testing.T) {
 			first := build()
 			t.Run("Then every run returns the same batches in the same order", func(t *testing.T) {
-				for run := 0; run < 50; run++ {
+				for run := range 50 {
 					got := build()
 					if len(got) != len(first) {
 						t.Fatalf("run %d: %d batches, want %d", run, len(got), len(first))
@@ -328,7 +320,7 @@ func TestSizeBoundary(t *testing.T) {
 	t.Run("Given a Fixed digester with MaxSize 5", func(t *testing.T) {
 		t.Run("When only four events arrive, the window stays open", func(t *testing.T) {
 			d := mustNew(t, Config[note]{Key: key, Window: time.Hour, MaxSize: 5})
-			for i := 0; i < 4; i++ {
+			for i := range 4 {
 				if _, fl := d.Add(at(0), note{To: "r1", Text: "x"}); fl != nil {
 					t.Fatalf("Add #%d flushed early", i)
 				}
@@ -340,7 +332,7 @@ func TestSizeBoundary(t *testing.T) {
 		t.Run("When exactly five arrive, the fifth flushes", func(t *testing.T) {
 			d := mustNew(t, Config[note]{Key: key, Window: time.Hour, MaxSize: 5})
 			var last *Batch[note]
-			for i := 0; i < 5; i++ {
+			for range 5 {
 				_, last = d.Add(at(0), note{To: "r1", Text: "x"})
 			}
 			if last == nil || len(last.Events) != 5 {
@@ -352,7 +344,7 @@ func TestSizeBoundary(t *testing.T) {
 		})
 		t.Run("When a sixth arrives, it opens a fresh window", func(t *testing.T) {
 			d := mustNew(t, Config[note]{Key: key, Window: time.Hour, MaxSize: 5})
-			for i := 0; i < 5; i++ {
+			for range 5 {
 				d.Add(at(0), note{To: "r1", Text: "x"})
 			}
 			imm, fl := d.Add(at(1*time.Second), note{To: "r1", Text: "sixth"})
@@ -449,7 +441,7 @@ func TestBackoffLookbackBoundary(t *testing.T) {
 func TestDedupAllDuplicates(t *testing.T) {
 	t.Run("Given a window whose events all share one id", func(t *testing.T) {
 		d := mustNew(t, Config[note]{Key: key, Window: time.Minute, Dedup: idOf})
-		for i := 0; i < 5; i++ {
+		for i := range 5 {
 			d.Add(at(time.Duration(i)*time.Second), note{To: "r1", ID: "same", Text: "e"})
 		}
 		t.Run("When the window flushes", func(t *testing.T) {
@@ -516,27 +508,23 @@ func TestConcurrentAddDue(t *testing.T) {
 		var added int64
 		var wg sync.WaitGroup
 
-		for p := 0; p < producers; p++ {
-			wg.Add(1)
-			go func(p int) {
-				defer wg.Done()
-				for i := 0; i < perProducer; i++ {
+		for p := range producers {
+			wg.Go(func() {
+				for i := range perProducer {
 					atomic.AddInt64(&added, 1)
 					d.Add(at(0), note{To: string(rune('a' + p%4)), Tag: p*perProducer + i})
 				}
-			}(p)
+			})
 		}
 		// Concurrent readers/drainers to exercise the lock (nothing is due yet).
-		for r := 0; r < 3; r++ {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				for i := 0; i < 200; i++ {
+		for range 3 {
+			wg.Go(func() {
+				for range 200 {
 					d.Due(at(0))
 					d.Pending()
 					_ = d.Snapshot()
 				}
-			}()
+			})
 		}
 		wg.Wait()
 

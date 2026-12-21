@@ -1,4 +1,4 @@
-.PHONY: test cover fuzz bench lint fmt vet tidy clean help
+.PHONY: test cover fuzz bench lint check fmt vet tidy clean help
 
 test: ## Run unit tests with race detector
 	go test -race -timeout 120s ./...
@@ -15,8 +15,23 @@ fuzz: ## Fuzz each target for 30s
 bench: ## Run benchmarks
 	go test -run=^$$ -bench=. -benchmem ./...
 
-lint: ## Run golangci-lint (must be installed)
+lint: ## Run golangci-lint and the ast-grep rules (both must be installed)
 	golangci-lint run
+	GOOS=js GOARCH=wasm golangci-lint run
+	(cd examples && golangci-lint run)
+	ast-grep test --skip-snapshot-tests
+	ast-grep scan
+
+check: lint test ## Run every CI check that does not need the network
+	go mod tidy -diff
+	(cd examples && go mod tidy -diff)
+	test -z "$$(gofmt -s -l .)"
+	go vet ./...
+	GOOS=js GOARCH=wasm go vet ./...
+	(cd examples && go vet ./...)
+	go fix -diff ./...
+	GOOS=js GOARCH=wasm go fix -diff ./...
+	(cd examples && go fix -diff ./...)
 
 fmt: ## Format code
 	gofmt -s -w .

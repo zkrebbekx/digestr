@@ -17,11 +17,10 @@ type Event struct {
 
 func recipient(e Event) string { return e.Recipient }
 
-var base = time.Date(2026, time.January, 1, 9, 0, 0, 0, time.UTC)
-
 // Example digests three activities for one recipient into a single batch when
 // the window elapses.
 func Example() {
+	base := time.Date(2026, time.January, 1, 9, 0, 0, 0, time.UTC)
 	d, _ := digestr.New(digestr.Config[Event]{
 		Key:    recipient,
 		Window: time.Minute,
@@ -40,6 +39,7 @@ func Example() {
 // Example_sizeTrigger flushes early once a window reaches MaxSize, without
 // waiting for the (here, one-hour) time trigger.
 func Example_sizeTrigger() {
+	base := time.Date(2026, time.January, 1, 9, 0, 0, 0, time.UTC)
 	d, _ := digestr.New(digestr.Config[Event]{
 		Key:     recipient,
 		Window:  time.Hour,
@@ -58,6 +58,7 @@ func Example_sizeTrigger() {
 // Example_backoff delivers a lone event immediately and only digests once
 // events repeat within the look-back horizon.
 func Example_backoff() {
+	base := time.Date(2026, time.January, 1, 9, 0, 0, 0, time.UTC)
 	d, _ := digestr.New(digestr.Config[Event]{
 		Key:      recipient,
 		Window:   time.Minute,
@@ -77,6 +78,7 @@ func Example_backoff() {
 
 // Example_dedup collapses events that share a non-empty id within one window.
 func Example_dedup() {
+	base := time.Date(2026, time.January, 1, 9, 0, 0, 0, time.UTC)
 	d, _ := digestr.New(digestr.Config[Event]{
 		Key:    recipient,
 		Window: time.Minute,

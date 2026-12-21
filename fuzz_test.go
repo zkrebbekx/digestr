@@ -36,7 +36,7 @@ func FuzzNoLossNoPanic(f *testing.F) {
 
 		seen := map[int]int{} // tag -> times observed in immediate/batched
 		var added, immediate, batched int
-		now := t0
+		now := t0()
 		tag := 0
 
 		record := func(e note) {
@@ -55,7 +55,7 @@ func FuzzNoLossNoPanic(f *testing.F) {
 			case 3:
 				for _, batch := range d.Due(callNow) {
 					if len(batch.Events) == 0 {
-						t.Fatalf("flushed an empty batch")
+						t.Fatal("flushed an empty batch")
 					}
 					for _, e := range batch.Events {
 						record(e)
@@ -123,12 +123,12 @@ type scriptedOp struct {
 // three keys, four dedup ids (including the never-collapsing empty id), unique
 // tags, and a mostly-forward clock that occasionally steps backward.
 func makeScript(seed int64, n int) []scriptedOp {
-	r := rand.New(rand.NewSource(seed))
+	r := rand.New(rand.NewSource(seed)) //nolint:gosec // G404: the seed replays a script; nothing here is secret.
 	ids := []string{"", "x", "y", "z"}
 	keys := []string{"a", "b", "c"}
 	ops := make([]scriptedOp, 0, n)
-	now := t0
-	for i := 0; i < n; i++ {
+	now := t0()
+	for i := range n {
 		now = now.Add(time.Duration(r.Intn(6)) * time.Second)
 		callNow := now
 		if r.Intn(8) == 0 {
@@ -191,7 +191,7 @@ func replay(t *testing.T, cfg Config[note], ops []scriptedOp) []string {
 		}
 	}
 	// Final drain.
-	for _, b := range d.Due(t0.Add(1 << 40)) {
+	for _, b := range d.Due(t0().Add(1 << 40)) {
 		checkBatch(b)
 	}
 	pending := 0
@@ -219,7 +219,7 @@ func TestPropertyRandomized(t *testing.T) {
 		}
 		t.Run("When each is replayed twice", func(t *testing.T) {
 			t.Run("Then invariants hold and the two runs are identical", func(t *testing.T) {
-				for seed := int64(0); seed < 60; seed++ {
+				for seed := range int64(60) {
 					ops := makeScript(seed, 250)
 					cfg := cfgs[seed%int64(len(cfgs))]
 					a := replay(t, cfg, ops)

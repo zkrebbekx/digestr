@@ -1,7 +1,8 @@
 package digestr
 
 import (
-	"sort"
+	"cmp"
+	"slices"
 	"sync"
 	"time"
 )
@@ -160,7 +161,7 @@ func (d *Digester[E]) Due(now time.Time) []Batch[E] {
 	}
 	// At most one window is open per key, so flushed batches have distinct keys
 	// and ordering by key alone is a total, deterministic order.
-	sort.Slice(batches, func(i, j int) bool { return batches[i].Key < batches[j].Key })
+	slices.SortFunc(batches, func(a, b Batch[E]) int { return cmp.Compare(a.Key, b.Key) })
 
 	// Forget Backoff markers that can no longer make any key "recent": a send
 	// at or beyond Lookback ago behaves exactly like no send at all, so pruning
@@ -208,6 +209,6 @@ func (d *Digester[E]) Pending() []Window {
 			DueAt:    w.dueAt,
 		})
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
+	slices.SortFunc(out, func(a, b Window) int { return cmp.Compare(a.Key, b.Key) })
 	return out
 }

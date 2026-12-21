@@ -32,7 +32,7 @@ running process.
 - **Serializable state.** Snapshot the open windows, persist them however you
   like, and restore to resume exactly across a restart.
 - **Concurrency-safe**, race-clean, generic over your event type.
-- **Zero dependencies.** Go 1.23+.
+- **Zero dependencies.** Go 1.26+.
 
 ```go
 import "github.com/zkrebbekx/digestr"

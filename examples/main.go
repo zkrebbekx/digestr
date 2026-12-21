@@ -43,13 +43,11 @@ func main() {
 	stop := make(chan struct{})
 
 	// Producer: a burst of activities, concurrent with the ticker below.
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		r := rand.New(rand.NewSource(1))
+	wg.Go(func() {
+		r := rand.New(rand.NewSource(1)) //nolint:gosec // G404: a fixed seed makes the demo repeatable; nothing is secret.
 		recipients := []string{"amy", "ben"}
 		verbs := []string{"liked", "commented", "followed", "mentioned", "shared"}
-		for i := 0; i < 24; i++ {
+		for i := range 24 {
 			a := Activity{
 				Recipient: recipients[r.Intn(len(recipients))],
 				ID:        fmt.Sprintf("act-%d", i),
@@ -64,7 +62,7 @@ func main() {
 			time.Sleep(25 * time.Millisecond)
 		}
 		close(stop)
-	}()
+	})
 
 	// Consumer: the wall clock the pure core deliberately lacks.
 	ticker := time.NewTicker(50 * time.Millisecond)

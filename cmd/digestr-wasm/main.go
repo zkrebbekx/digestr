@@ -41,13 +41,14 @@ import (
 )
 
 func main() {
+	reg := newRegistry()
 	obj := map[string]any{}
-	register(obj, "newSession", handleNewSession)
-	register(obj, "addEvent", handleAddEvent)
-	register(obj, "advanceClock", handleAdvanceClock)
-	register(obj, "flush", handleFlush)
-	register(obj, "reset", handleReset)
-	register(obj, "state", handleState)
+	register(obj, "newSession", reg.handleNewSession)
+	register(obj, "addEvent", reg.handleAddEvent)
+	register(obj, "advanceClock", reg.handleAdvanceClock)
+	register(obj, "flush", reg.handleFlush)
+	register(obj, "reset", reg.handleReset)
+	register(obj, "state", reg.handleState)
 	register(obj, "loadScenario", handleLoadScenario)
 	obj["scenarios"] = toJS(scenarioList())
 
@@ -68,7 +69,7 @@ func register(obj map[string]any, name string, fn func([]byte) (any, error)) {
 	obj[name] = js.FuncOf(func(_ js.Value, args []js.Value) (result any) {
 		defer func() {
 			if r := recover(); r != nil {
-				result = toJS(map[string]any{"error": fmt.Sprintf("panic: %v", r), "code": "panic"})
+				result = toJS(map[string]any{keyError: fmt.Sprintf("panic: %v", r), keyCode: "panic"})
 			}
 		}()
 		out, err := fn(input(args))
@@ -92,9 +93,9 @@ func input(args []js.Value) []byte {
 		return []byte(a.String())
 	case js.TypeUndefined, js.TypeNull:
 		return []byte("{}")
-	default:
-		return []byte(js.Global().Get("JSON").Call("stringify", a).String())
+	case js.TypeBoolean, js.TypeNumber, js.TypeSymbol, js.TypeObject, js.TypeFunction:
 	}
+	return []byte(js.Global().Get("JSON").Call("stringify", a).String())
 }
 
 // toJS marshals a Go value and parses it back into a native JS object so the page
@@ -102,35 +103,41 @@ func input(args []js.Value) []byte {
 func toJS(v any) js.Value {
 	b, err := json.Marshal(v)
 	if err != nil {
-		b, _ = json.Marshal(map[string]any{"error": err.Error(), "code": "marshal"})
+		// js.ValueOf converts a map of strings directly, without JSON.
+		return js.ValueOf(map[string]any{keyError: err.Error(), keyCode: "marshal"})
 	}
 	return js.Global().Get("JSON").Call("parse", string(b))
 }
 
 // --- error contract ---------------------------------------------------------
 
+// The fields of the page's {error, code} shape.
+const (
+	keyError = "error"
+	keyCode  = "code"
+)
+
 // errObj renders an error as the page's {error, code} shape.
 func errObj(err error) map[string]any {
-	return map[string]any{"error": err.Error(), "code": errCode(err)}
+	return map[string]any{keyError: err.Error(), keyCode: errCode(err)}
 }
 
-// argErr is a bridge-minted validation error (an unknown session, a bad enum, a
+// argError is a bridge-minted validation error (an unknown session, a bad enum, a
 // value past a cap) distinct from a library sentinel. It carries a stable code.
-type argErr struct {
+type argError struct {
 	code string
 	msg  string
 }
 
-func (e *argErr) Error() string { return e.msg }
+func (e *argError) Error() string { return e.msg }
 
-func badArg(code, msg string) error { return &argErr{code: code, msg: msg} }
+func badArg(code, msg string) error { return &argError{code: code, msg: msg} }
 
-// errCode maps an error to a stable string code: a bridge argErr keeps its own
+// errCode maps an error to a stable string code: a bridge argError keeps its own
 // code, and every digestr sentinel is mirrored onto its name. An unrecognised
 // error is "error".
 func errCode(err error) string {
-	var a *argErr
-	if errors.As(err, &a) {
+	if a, ok := errors.AsType[*argError](err); ok {
 		return a.code
 	}
 	switch {
@@ -168,10 +175,12 @@ const (
 // sessionBase is the instant every session's clock starts at: T+0. Every wire
 // instant is a whole/fractional second offset from it, so the page timeline
 // reads as a plain "T+0s … T+90s" axis with no calendar noise.
-var sessionBase = time.Date(2026, 1, 1, 9, 0, 0, 0, time.UTC)
+func sessionBase() time.Time { return time.Date(2026, 1, 1, 9, 0, 0, 0, time.UTC) }
 
-func atTime(sec float64) time.Time { return sessionBase.Add(time.Duration(sec * float64(time.Second))) }
-func secOf(t time.Time) float64    { return t.Sub(sessionBase).Seconds() }
+func atTime(sec float64) time.Time {
+	return sessionBase().Add(time.Duration(sec * float64(time.Second)))
+}
+func secOf(t time.Time) float64 { return t.Sub(sessionBase()).Seconds() }
 
 // --- the concrete event type the digester is instantiated over --------------
 
@@ -234,16 +243,19 @@ type session struct {
 	recipSeen  map[string]bool
 }
 
-var (
+// registry holds the live sessions, keyed by id.
+type registry struct {
 	mu       sync.Mutex
-	sessions = map[string]*session{}
+	sessions map[string]*session
 	seq      int
-)
+}
 
-func getSession(id string) (*session, error) {
-	mu.Lock()
-	defer mu.Unlock()
-	s, ok := sessions[id]
+func newRegistry() *registry { return &registry{sessions: map[string]*session{}} }
+
+func (reg *registry) getSession(id string) (*session, error) {
+	reg.mu.Lock()
+	defer reg.mu.Unlock()
+	s, ok := reg.sessions[id]
 	if !ok {
 		return nil, badArg("unknown_session", fmt.Sprintf("no live session %q; start one first, or reload", id))
 	}
@@ -287,11 +299,17 @@ type configSpec struct {
 	Dedup     bool    `json:"dedup"`
 }
 
+// The strategy names the page uses.
+const (
+	strategyFixed   = "fixed"
+	strategyBackoff = "backoff"
+)
+
 func parseStrategy(s string) (digestr.Strategy, error) {
 	switch s {
-	case "", "fixed":
+	case "", strategyFixed:
 		return digestr.Fixed, nil
-	case "backoff":
+	case strategyBackoff:
 		return digestr.Backoff, nil
 	default:
 		return 0, badArg("invalid_argument", fmt.Sprintf("strategy must be \"fixed\" or \"backoff\", got %q", s))
@@ -301,7 +319,7 @@ func parseStrategy(s string) (digestr.Strategy, error) {
 // build validates a config spec and constructs a fresh Digester. New returns a
 // typed sentinel if the config is unusable; the bridge surfaces its code.
 func (spec configSpec) build() (*session, error) {
-	strat, err := parseStrategy(spec.Strategy)
+	strategy, err := parseStrategy(spec.Strategy)
 	if err != nil {
 		return nil, err
 	}
@@ -320,7 +338,7 @@ func (spec configSpec) build() (*session, error) {
 	cfg := digestr.Config[event]{
 		Key:      recipientKey,
 		Window:   window,
-		Strategy: strat,
+		Strategy: strategy,
 		MaxSize:  spec.MaxSize,
 		Lookback: lookback,
 	}
@@ -335,10 +353,10 @@ func (spec configSpec) build() (*session, error) {
 		d:         d,
 		window:    window,
 		maxSize:   spec.MaxSize,
-		strategy:  strat,
+		strategy:  strategy,
 		lookback:  lookback,
 		dedup:     spec.Dedup,
-		clock:     sessionBase,
+		clock:     sessionBase(),
 		recipSeen: map[string]bool{},
 	}, nil
 }
@@ -346,7 +364,7 @@ func (spec configSpec) build() (*session, error) {
 // handleNewSession builds a fresh digester from the config the page describes and
 // stores it as a live session. An id the page reuses overwrites its own session,
 // so a config change resets the board. It returns the whole (empty) state.
-func handleNewSession(in []byte) (any, error) {
+func (reg *registry) handleNewSession(in []byte) (any, error) {
 	var spec configSpec
 	if err := json.Unmarshal(in, &spec); err != nil {
 		return nil, err
@@ -356,19 +374,19 @@ func handleNewSession(in []byte) (any, error) {
 		return nil, err
 	}
 
-	mu.Lock()
+	reg.mu.Lock()
 	id := spec.SessionID
 	if id == "" {
-		seq++
-		id = fmt.Sprintf("s%d", seq)
+		reg.seq++
+		id = fmt.Sprintf("s%d", reg.seq)
 	}
-	if _, exists := sessions[id]; !exists && len(sessions) >= maxSessions {
-		mu.Unlock()
+	if _, exists := reg.sessions[id]; !exists && len(reg.sessions) >= maxSessions {
+		reg.mu.Unlock()
 		return nil, badArg("too_many_sessions", fmt.Sprintf("at most %d live sessions; reload the page", maxSessions))
 	}
 	s.id = id
-	sessions[id] = s
-	mu.Unlock()
+	reg.sessions[id] = s
+	reg.mu.Unlock()
 
 	return stateOf(s, nil), nil
 }
@@ -376,14 +394,14 @@ func handleNewSession(in []byte) (any, error) {
 // handleReset rebuilds the session's digester with its own current config,
 // clearing every window, batch and counter. Maps to constructing a fresh
 // digestr.Digester with the same Config.
-func handleReset(in []byte) (any, error) {
+func (reg *registry) handleReset(in []byte) (any, error) {
 	var req struct {
 		SessionID string `json:"sessionId"`
 	}
 	if err := json.Unmarshal(in, &req); err != nil {
 		return nil, err
 	}
-	s, err := getSession(req.SessionID)
+	s, err := reg.getSession(req.SessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -398,18 +416,18 @@ func handleReset(in []byte) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	mu.Lock()
+	reg.mu.Lock()
 	fresh.id = s.id
-	sessions[s.id] = fresh
-	mu.Unlock()
+	reg.sessions[s.id] = fresh
+	reg.mu.Unlock()
 	return stateOf(fresh, nil), nil
 }
 
 func strategyName(s digestr.Strategy) string {
 	if s == digestr.Backoff {
-		return "backoff"
+		return strategyBackoff
 	}
-	return "fixed"
+	return strategyFixed
 }
 
 // --- addEvent ---------------------------------------------------------------
@@ -432,12 +450,12 @@ type addReq struct {
 //
 // The clock is monotonic: an instant before the highest observed is pulled
 // forward, mirroring digestr's own clamp, so firing never rewinds the board.
-func handleAddEvent(in []byte) (any, error) {
+func (reg *registry) handleAddEvent(in []byte) (any, error) {
 	var req addReq
 	if err := json.Unmarshal(in, &req); err != nil {
 		return nil, err
 	}
-	s, err := getSession(req.SessionID)
+	s, err := reg.getSession(req.SessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -520,12 +538,12 @@ type clockReq struct {
 // Due(now) flushes and closes every window whose DueAt is at or before now,
 // Reason Elapsed. The clock is monotonic — a now before the current clock is
 // pulled forward — so a drag left never un-fires a batch.
-func handleAdvanceClock(in []byte) (any, error) {
+func (reg *registry) handleAdvanceClock(in []byte) (any, error) {
 	var req clockReq
 	if err := json.Unmarshal(in, &req); err != nil {
 		return nil, err
 	}
-	s, err := getSession(req.SessionID)
+	s, err := reg.getSession(req.SessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -546,14 +564,14 @@ func handleAdvanceClock(in []byte) (any, error) {
 // handleFlush drains every currently-overdue window without moving the clock —
 // digestr.Digester.Due at the current clock. Add never time-flushes, so a window
 // can sit past due until a Due call; this button demonstrates that boundary.
-func handleFlush(in []byte) (any, error) {
+func (reg *registry) handleFlush(in []byte) (any, error) {
 	var req struct {
 		SessionID string `json:"sessionId"`
 	}
 	if err := json.Unmarshal(in, &req); err != nil {
 		return nil, err
 	}
-	s, err := getSession(req.SessionID)
+	s, err := reg.getSession(req.SessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -565,14 +583,14 @@ func handleFlush(in []byte) (any, error) {
 
 // --- state ------------------------------------------------------------------
 
-func handleState(in []byte) (any, error) {
+func (reg *registry) handleState(in []byte) (any, error) {
 	var req struct {
 		SessionID string `json:"sessionId"`
 	}
 	if err := json.Unmarshal(in, &req); err != nil {
 		return nil, err
 	}
-	s, err := getSession(req.SessionID)
+	s, err := reg.getSession(req.SessionID)
 	if err != nil {
 		return nil, err
 	}
